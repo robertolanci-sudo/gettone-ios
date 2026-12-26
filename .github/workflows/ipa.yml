@@ -1,0 +1,49 @@
+# Compila Gettone su un Mac di GitHub, senza Xcode in locale.
+# Risultati: Gettone-ipa (da firmare e installare) e Gettone-prova (schermata dal simulatore e registro).
+name: Gettone IPA
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versione di Xcode
+        run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
+      - name: Compila per iPhone e iPad
+        run: |
+          mkdir -p prova
+          if ! xcodebuild -project Gettone.xcodeproj -scheme Gettone -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > prova/compilazione.log 2>&1; then
+            grep -A5 "error:" prova/compilazione.log || tail -40 prova/compilazione.log
+            exit 1
+          fi
+          tail -3 prova/compilazione.log
+      - name: Crea l'IPA
+        run: |
+          APP=build/Build/Products/Release-iphoneos/Gettone.app
+          test -f "$APP/Gettone" && test -f "$APP/www/index.html" && test -f "$APP/www/engine/cores/fbneo-legacy-wasm.data"
+          mkdir Payload && cp -R "$APP" Payload/ && zip -qry Gettone.ipa Payload && ls -la Gettone.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Gettone-ipa
+          path: Gettone.ipa
+          if-no-files-found: error
+      - name: Avvia su iPhone simulato
+        continue-on-error: true
+        run: |
+          xcodebuild -project Gettone.xcodeproj -scheme Gettone -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath sim CODE_SIGNING_ALLOWED=NO build > prova/simulatore.log 2>&1
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')][-1])")
+          xcrun simctl boot "$ID"
+          xcrun simctl bootstatus "$ID" -b
+          xcrun simctl install "$ID" sim/Build/Products/Debug-iphonesimulator/Gettone.app
+          xcrun simctl launch "$ID" eu.hotelnizza.gettone
+          sleep 15
+          xcrun simctl io "$ID" screenshot prova/iphone.png
+          xcrun simctl spawn "$ID" launchctl list | grep -i gettone | tee prova/in-esecuzione.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Gettone-prova
+          path: prova
